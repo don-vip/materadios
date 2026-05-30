@@ -74,6 +74,12 @@ public class ExportService {
         throw new UnsupportedOperationException("exportAllFromMatera is not implemented yet");
     }
 
+    /**
+     * Exports one item to Google.
+     * For EMAIL: always calls insertEmailToGmail, which checks Gmail by Message-ID first.
+     *   No duplicate is ever created regardless of the DB exported flag.
+     * For DOCUMENT: trusts the DB exported flag (Drive has no equivalent dedup mechanism).
+     */
     @Transactional
     public ExportedItem exportItemToGoogle(Long id) {
         Optional<ExportedItem> item = repository.findById(id);
@@ -81,17 +87,25 @@ public class ExportService {
             throw new IllegalArgumentException("Item not found");
 
         ExportedItem e = item.get();
-        if (Boolean.TRUE.equals(e.getExported()))
-            return e;
 
-        String url;
+        // Documents: trust the DB flag — Drive has no Message-ID dedup equivalent.
         if ("DOCUMENT".equalsIgnoreCase(e.getType())) {
-            url = exportDocumentToDrive(e);
-        } else if ("EMAIL".equalsIgnoreCase(e.getType())) {
-            url = exportEmailToGmail(e);
-        } else {
+            if (Boolean.TRUE.equals(e.getExported())) return e;
+            String url = exportDocumentToDrive(e);
+            e.setGoogleUrl(url);
+            e.setExported(true);
+            e.setExportedAt(Instant.now());
+            repository.save(e);
+            return e;
+        }
+
+        // Emails: always go through insertEmailToGmail — the Gmail dedup guard
+        // (rfc822msgid search) is the sole authority on "already imported".
+        // The DB exported flag is never used as a skip gate here.
+        if (!"EMAIL".equalsIgnoreCase(e.getType())) {
             throw new IllegalArgumentException("Cannot export type " + e.getType() + " to Google");
         }
+        String url = exportEmailToGmail(e);
         e.setGoogleUrl(url);
         e.setExported(true);
         e.setExportedAt(Instant.now());
@@ -215,6 +229,12 @@ public class ExportService {
         self.exportMailboxThread(thread);
     }
 
+    /**
+     * Exports all emails of a thread to Gmail.
+     * Every email is always passed through insertEmailToGmail: the Gmail dedup guard
+     * (rfc822msgid search) ensures no duplicate is created, whether this is the first
+     * import or a re-run after a DB purge or manual Gmail deletion.
+     */
     public void exportThreadToGoogle(long threadId) {
         String prefix = "mailbox_thread:" + threadId + ":email:";
         List<ExportedItem> emails = repository.findByMateraIdStartingWith(prefix).stream()
@@ -222,12 +242,11 @@ public class ExportService {
                 .sorted(Comparator.comparingLong(e -> Long.parseLong(e.getMateraId().split(":")[3])))
                 .toList();
         if (emails.isEmpty()) {
-            throw new IllegalArgumentException("No local emails found for thread " + threadId + " — export to disk first");
+            throw new IllegalArgumentException(
+                    "No local emails found for thread " + threadId + " — export to disk first");
         }
         for (ExportedItem e : emails) {
-            if (!Boolean.TRUE.equals(e.getExported())) {
-                self.exportItemToGoogle(e.getId());
-            }
+            self.exportItemToGoogle(e.getId());
         }
     }
 
@@ -357,10 +376,22 @@ public class ExportService {
         } else {
             sb.append("From: unknown@matera.eu\r\n");
         }
-        if (email.recipients() != null && !email.recipients().isEmpty()) {
+        // email.to() is the authoritative list of To addresses (List<String>).
+        // email.recipients() is a richer but different concept in the Matera API
+        // (it can include the sender and other participants, not just To recipients).
+        if (email.to() != null && !email.to().isEmpty()) {
+            sb.append("To: ").append(String.join(", ", email.to())).append("\r\n");
+        } else if (email.recipients() != null && !email.recipients().isEmpty()) {
+            // Fallback: derive addresses from recipient objects, excluding the sender
+            String senderAddr = email.from();
             sb.append("To: ").append(email.recipients().stream()
-                    .map(r -> r.email() != null ? r.email() : r.full_name())
+                    .filter(r -> senderAddr == null || !senderAddr.equalsIgnoreCase(r.email()))
+                    .map(r -> r.email() != null ? r.email()
+                            : (r.emails() != null && !r.emails().isEmpty() ? r.emails().get(0) : r.full_name()))
                     .collect(joining(", "))).append("\r\n");
+        }
+        if (email.cc() != null && !email.cc().isEmpty()) {
+            sb.append("Cc: ").append(String.join(", ", email.cc())).append("\r\n");
         }
         sb.append("Subject: ").append(rfc2047Encode(email.subject() != null ? email.subject() : ""))
                 .append("\r\n");
@@ -546,10 +577,34 @@ public class ExportService {
         repository.deleteAll();
     }
 
+    @Transactional
+    public void purgeEmailsFromDatabase() {
+        repository.deleteByTypeIn(List.of("EMAIL", "EMAIL_ATTACHMENT"));
+    }
+
+    @Transactional
+    public void purgeDocumentsFromDatabase() {
+        repository.deleteByTypeIn(List.of("DOCUMENT"));
+    }
+
     public void purgeLocalFiles() throws IOException {
         Path exported = Paths.get("data", "exported");
         if (Files.exists(exported)) {
             deleteRecursively(exported);
+        }
+    }
+
+    public void purgeEmailFiles() throws IOException {
+        Path dir = Paths.get("data", "exported", "mailbox_threads");
+        if (Files.exists(dir)) {
+            deleteRecursively(dir);
+        }
+    }
+
+    public void purgeDocumentFiles() throws IOException {
+        Path dir = Paths.get("data", "exported", "documents");
+        if (Files.exists(dir)) {
+            deleteRecursively(dir);
         }
     }
 

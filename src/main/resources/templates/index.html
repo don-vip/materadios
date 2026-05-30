@@ -59,28 +59,45 @@
             </form>
         </div>
 
+        <!-- Email-specific actions (visible on email tab) -->
         <form method="post" action="/export/all/emails" style="display:inline"
-              th:if="${!bulkStatus.running()}"
+              th:if="${tab == 'email' and !bulkStatus.running()}"
               onsubmit="return confirm('This will export ALL email threads from Matera to disk and then to Gmail. It may take several hours. Continue?')">
             <input type="hidden" name="tab" th:value="${tab}" />
             <input type="hidden" name="filter" th:value="${filter}" />
             <button type="submit" class="btn btn-sm btn-primary"><i class="bi bi-cloud-download me-1"></i>Export all emails</button>
         </form>
+        <form method="post" action="/admin/purge/emails" style="display:inline"
+              th:if="${tab == 'email'}"
+              onsubmit="return confirm('Delete all email records from the database AND all local EML files? Google Drive/Gmail exports are not affected.')">
+            <input type="hidden" name="tab" th:value="${tab}" />
+            <input type="hidden" name="filter" th:value="${filter}" />
+            <button type="submit" class="btn btn-sm btn-outline-danger"><i class="bi bi-trash me-1"></i>Purge emails</button>
+        </form>
+        <!-- Document-specific actions (visible on document tab) -->
         <form method="post" action="/export/all/documents" style="display:inline"
-              th:if="${!bulkDocStatus.running()}"
+              th:if="${tab == 'document' and !bulkDocStatus.running()}"
               onsubmit="return confirm('This will export ALL documents from Matera to disk and then to Google Drive. It may take a while. Continue?')">
             <input type="hidden" name="tab" th:value="${tab}" />
             <input type="hidden" name="filter" th:value="${filter}" />
             <button type="submit" class="btn btn-sm btn-primary"><i class="bi bi-folder-symlink me-1"></i>Export all documents</button>
         </form>
+        <form method="post" action="/admin/purge/documents" style="display:inline"
+              th:if="${tab == 'document'}"
+              onsubmit="return confirm('Delete all document records from the database AND all local document files? Google Drive exports are not affected.')">
+            <input type="hidden" name="tab" th:value="${tab}" />
+            <input type="hidden" name="filter" th:value="${filter}" />
+            <button type="submit" class="btn btn-sm btn-outline-danger"><i class="bi bi-trash me-1"></i>Purge documents</button>
+        </form>
+        <!-- Global admin actions -->
         <form method="post" action="/admin/purge/database" style="display:inline"
-              onsubmit="return confirm('Delete all records from the local database?')">
+              onsubmit="return confirm('Delete ALL records from the local database (emails + documents)?')">
             <input type="hidden" name="tab" th:value="${tab}" />
             <input type="hidden" name="filter" th:value="${filter}" />
             <button type="submit" class="btn btn-sm btn-outline-danger"><i class="bi bi-trash me-1"></i>Purge DB</button>
         </form>
         <form method="post" action="/admin/purge/files" style="display:inline"
-              onsubmit="return confirm('Delete all locally exported files?')">
+              onsubmit="return confirm('Delete ALL locally exported files (emails + documents)?')">
             <input type="hidden" name="tab" th:value="${tab}" />
             <input type="hidden" name="filter" th:value="${filter}" />
             <button type="submit" class="btn btn-sm btn-outline-danger"><i class="bi bi-trash me-1"></i>Purge files</button>

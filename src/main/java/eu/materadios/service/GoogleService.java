@@ -25,6 +25,8 @@ import org.apache.hc.core5.http.ClassicHttpResponse;
 import org.apache.hc.core5.http.ContentType;
 import org.apache.hc.core5.http.io.entity.ByteArrayEntity;
 import org.apache.hc.core5.http.io.entity.StringEntity;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
@@ -33,6 +35,8 @@ import tools.jackson.databind.ObjectMapper;
 
 @Service
 public class GoogleService {
+
+    private static final Logger log = LoggerFactory.getLogger(GoogleService.class);
 
     private static final String GMAIL_BASE = "https://gmail.googleapis.com/gmail/v1/users/me";
     private static final String DRIVE_BASE = "https://www.googleapis.com/drive/v3";
@@ -286,13 +290,75 @@ public class GoogleService {
     }
 
     /**
+     * Searches Gmail for a message by its RFC 2822 Message-ID header value.
+     * Returns the Gmail message ID if found, null otherwise.
+     * On any API error, returns null so the caller can proceed with a normal import.
+     */
+    public String findGmailMessageByMessageId(String rfcMessageId) {
+        try {
+            String q = "rfc822msgid:" + rfcMessageId;
+            String url = GMAIL_BASE + "/messages?q=" + URLEncoder.encode(q, StandardCharsets.UTF_8)
+                    + "&maxResults=1&fields=messages(id)";
+            var req = HttpRequest.newBuilder()
+                    .uri(URI.create(url))
+                    .header("Authorization", "Bearer " + getBearerToken())
+                    .GET().build();
+            var resp = javaHttp.send(req, BodyHandlers.ofString());
+            if (resp.statusCode() >= 300) return null;
+            JsonNode messages = mapper.readTree(resp.body()).path("messages");
+            if (messages.isArray() && messages.size() > 0) {
+                return messages.get(0).path("id").asText();
+            }
+            return null;
+        } catch (IOException | InterruptedException e) {
+            log.warn("Gmail Message-ID lookup failed for {}, proceeding with import: {}", rfcMessageId, e.getMessage());
+            return null;
+        }
+    }
+
+    /**
+     * Extracts the Message-ID header value from raw EML bytes.
+     * Only scans the header section (up to the first blank line).
+     * Returns null if not found.
+     */
+    private static String extractMessageIdFromEml(byte[] raw) {
+        // Headers are ASCII/UTF-8 and always before the first blank line
+        String head = new String(raw, 0, Math.min(raw.length, 8192), StandardCharsets.UTF_8);
+        for (String line : head.split("\r\n|\n")) {
+            if (line.isEmpty()) break; // end of headers
+            if (line.toLowerCase().startsWith("message-id:")) {
+                return line.substring("message-id:".length()).trim();
+            }
+        }
+        return null;
+    }
+
+    /**
      * Import a historical email into Gmail using messages.import.
+     * Checks for an existing message with the same Message-ID first to avoid duplicates.
      * The Date: header in the EML sets the Gmail internal date.
      * Labels control inbox/sent/unread placement.
      */
     public String insertEmailToGmail(String emlPath, List<String> labelIds) {
         try (CloseableHttpClient client = HttpClients.createDefault()) {
             byte[] rawMessage = Files.readAllBytes(Path.of(emlPath));
+
+            // ── Deduplication guard ───────────────────────────────────────────
+            // If Gmail already has a message with this Message-ID (from a previous
+            // import or a partial re-export after a DB purge), return its URL instead
+            // of creating a duplicate.
+            boolean isSent = labelIds != null && labelIds.contains("SENT");
+            String rfcMsgId = extractMessageIdFromEml(rawMessage);
+            if (rfcMsgId != null) {
+                String existingGmailId = findGmailMessageByMessageId(rfcMsgId);
+                if (existingGmailId != null) {
+                    log.debug("Gmail dedup: {} already exists as message {}", rfcMsgId, existingGmailId);
+                    return "https://mail.google.com/mail/u/0/#" + (isSent ? "sent" : "inbox")
+                            + "/" + existingGmailId;
+                }
+            }
+            // ─────────────────────────────────────────────────────────────────
+
             String base64Url = Base64.getUrlEncoder().withoutPadding().encodeToString(rawMessage);
 
             StringBuilder json = new StringBuilder("{\"raw\":\"").append(base64Url).append("\"");
@@ -319,7 +385,6 @@ public class GoogleService {
                         : "";
                 if (status >= 200 && status < 300) {
                     String messageId = extractJsonString(resp, "id");
-                    boolean isSent = labelIds != null && labelIds.contains("SENT");
                     return "https://mail.google.com/mail/u/0/#" + (isSent ? "sent" : "inbox") + "/" + messageId;
                 } else {
                     throw new RuntimeException("Gmail import failed: " + status + " " + resp);

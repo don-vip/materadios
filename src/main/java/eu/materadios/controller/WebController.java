@@ -631,6 +631,40 @@ public class WebController {
         return "redirect:/?tab=" + tab + "&filter=" + filter;
     }
 
+    @PostMapping("/admin/purge/emails")
+    public String purgeEmails(
+            @RequestParam(defaultValue = "email") String tab,
+            @RequestParam(defaultValue = "pending") String filter,
+            RedirectAttributes ra) {
+        try {
+            exportService.purgeEmailsFromDatabase();
+            exportService.purgeEmailFiles();
+            ra.addFlashAttribute("message", "Email records and files purged.");
+        } catch (Exception ex) {
+            log.error("purgeEmails failed", ex);
+            ra.addFlashAttribute("error", "Email purge failed: " + ex.getMessage());
+            ra.addFlashAttribute("errorDetail", stackTrace(ex));
+        }
+        return "redirect:/?tab=" + tab + "&filter=" + filter;
+    }
+
+    @PostMapping("/admin/purge/documents")
+    public String purgeDocuments(
+            @RequestParam(defaultValue = "email") String tab,
+            @RequestParam(defaultValue = "pending") String filter,
+            RedirectAttributes ra) {
+        try {
+            exportService.purgeDocumentsFromDatabase();
+            exportService.purgeDocumentFiles();
+            ra.addFlashAttribute("message", "Document records and files purged.");
+        } catch (Exception ex) {
+            log.error("purgeDocuments failed", ex);
+            ra.addFlashAttribute("error", "Document purge failed: " + ex.getMessage());
+            ra.addFlashAttribute("errorDetail", stackTrace(ex));
+        }
+        return "redirect:/?tab=" + tab + "&filter=" + filter;
+    }
+
     @GetMapping("/matera/documents")
     public String documents(
             @RequestParam(value = "folderId", required = false) Long folderId,

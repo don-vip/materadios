@@ -18,4 +18,6 @@ public interface ExportedItemRepository extends JpaRepository<ExportedItem, Long
     List<ExportedItem> findByMateraIdStartingWith(String prefix);
 
     boolean existsByMateraId(String materaId);
+
+    void deleteByTypeIn(java.util.Collection<String> types);
 }
