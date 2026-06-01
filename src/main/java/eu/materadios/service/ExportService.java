@@ -34,6 +34,7 @@ import eu.materadios.api.Document;
 import eu.materadios.api.DocumentFolder;
 import eu.materadios.api.DocumentsResponse;
 import eu.materadios.api.MailboxThread;
+import eu.materadios.api.PrivateTopic;
 import eu.materadios.model.ExportedItem;
 import eu.materadios.model.MailboxExportMetadata;
 import eu.materadios.repository.ExportedItemRepository;
@@ -48,6 +49,8 @@ public class ExportService {
     // Cache: Matera folder ID → Drive folder ID, built lazily during document exports
     private final Map<Long, String> driveFolderCache = new HashMap<>();
 
+    private volatile String drivePrivateTopicsFolderId;
+
     private static final DateTimeFormatter RFC_2822 =
             DateTimeFormatter.ofPattern("EEE, dd MMM yyyy HH:mm:ss Z", Locale.ENGLISH);
 
@@ -55,16 +58,23 @@ public class ExportService {
     private final ProjectLabelRepository projectLabelRepository;
     private final MateraApiService materaApiService;
     private final GoogleService googleService;
+    private final PrivateTopicPdfService pdfService;
     @Autowired
     private ExportService self;
 
     public ExportService(ExportedItemRepository repository, ProjectLabelRepository projectLabelRepository,
-            MateraApiService materaApiService, GoogleService googleService) {
+            MateraApiService materaApiService, GoogleService googleService,
+            PrivateTopicPdfService pdfService) {
         this.repository = repository;
         this.projectLabelRepository = projectLabelRepository;
         this.materaApiService = materaApiService;
         this.googleService = googleService;
+        this.pdfService = pdfService;
     }
+
+    /** Information about a stored private topic, derived from ExportedItem metadata. */
+    public record PrivateTopicInfo(long topicId, long itemId, String title, int messageCount,
+            boolean exported, String googleUrl) {}
 
     /**
      * TODO: Implement Matera API client to fetch all items and persist local files.
@@ -92,6 +102,30 @@ public class ExportService {
         if ("DOCUMENT".equalsIgnoreCase(e.getType())) {
             if (Boolean.TRUE.equals(e.getExported())) return e;
             String url = exportDocumentToDrive(e);
+            e.setGoogleUrl(url);
+            e.setExported(true);
+            e.setExportedAt(Instant.now());
+            repository.save(e);
+            return e;
+        }
+
+        // Private topics: generate PDF and upload to Drive
+        if ("PRIVATE_TOPIC".equalsIgnoreCase(e.getType())) {
+            if (Boolean.TRUE.equals(e.getExported())) return e;
+            // If the PDF is no longer on disk, re-fetch from Matera and regenerate
+            if (e.getLocalPath() == null || !java.nio.file.Files.exists(Path.of(e.getLocalPath()))) {
+                try {
+                    long topicId = Long.parseLong(e.getMateraId().replace("private_topic:", ""));
+                    PrivateTopic full = materaApiService.getPrivateTopic(topicId);
+                    self.savePrivateTopicExport(full);
+                    // Reload after re-save
+                    e = repository.findById(id)
+                            .orElseThrow(() -> new IllegalArgumentException("Item not found after re-save"));
+                } catch (IOException ex) {
+                    throw new RuntimeException("Failed to re-generate private topic PDF before Drive upload", ex);
+                }
+            }
+            String url = exportPrivateTopicToDrive(e);
             e.setGoogleUrl(url);
             e.setExported(true);
             e.setExportedAt(Instant.now());
@@ -571,6 +605,167 @@ public class ExportService {
         }
         return "";
     }
+
+    // ── Private topic methods ──────────────────────────────────────────────────
+
+    @Transactional
+    public void savePrivateTopicExport(PrivateTopic topic) throws IOException {
+        ObjectMapper mapper = new ObjectMapper();
+        String materaId = "private_topic:" + topic.id();
+
+        // Remove existing entry if present
+        repository.findByMateraId(materaId).ifPresent(existing -> {
+            if (existing.getLocalPath() != null) {
+                try {
+                    Path oldDir = Path.of(existing.getLocalPath()).getParent();
+                    if (oldDir != null && Files.exists(oldDir)) {
+                        deleteRecursively(oldDir);
+                    }
+                } catch (IOException ex) {
+                    log.warn("Could not delete old private topic dir for {}: {}", topic.id(), ex.getMessage());
+                }
+            }
+            repository.delete(existing);
+        });
+
+        Path dir = Paths.get("data", "exported", "private_topics", String.valueOf(topic.id()));
+        Files.createDirectories(dir);
+
+        PrivateTopicPdfService.PdfResult result = pdfService.generate(topic, dir);
+
+        ExportedItem item = new ExportedItem();
+        item.setMateraId(materaId);
+        item.setType("PRIVATE_TOPIC");
+        item.setLocalPath(result.pdfPath().toString());
+        item.setMetadataJson(mapper.writeValueAsString(topic));
+        repository.save(item);
+
+        log.info("Exported private topic {} to {}", topic.id(), result.pdfPath());
+    }
+
+    @Transactional
+    public void resetPrivateTopicExported(Long id) throws IOException {
+        ExportedItem e = repository.findById(id)
+                .orElseThrow(() -> new IllegalArgumentException("Item not found: " + id));
+        long topicId = Long.parseLong(e.getMateraId().replace("private_topic:", ""));
+        PrivateTopic full = materaApiService.getPrivateTopic(topicId);
+        self.savePrivateTopicExport(full);
+        // Reload and reset export state
+        repository.findByMateraId("private_topic:" + topicId).ifPresent(updated -> {
+            updated.setExported(false);
+            updated.setGoogleUrl(null);
+            updated.setExportedAt(null);
+            repository.save(updated);
+        });
+    }
+
+    private String exportPrivateTopicToDrive(ExportedItem e) {
+        try {
+            ObjectMapper mapper = new ObjectMapper();
+            PrivateTopic topic = mapper.readValue(e.getMetadataJson(), PrivateTopic.class);
+            String topicFolderName = topic.id() + " - " + sanitizeFilename(
+                    topic.title() != null ? topic.title() : "topic-" + topic.id());
+            String privateTopicsFolder = getPrivateTopicsDriveFolder();
+            String topicFolderId = googleService.getOrCreateDriveFolder(topicFolderName, privateTopicsFolder);
+
+            // Upload PDF
+            String pdfUrl = googleService.uploadFileToDrive(e.getLocalPath(), topicFolderId, null, null);
+
+            // Upload separate attachments if any
+            Path attDir = Paths.get("data", "exported", "private_topics",
+                    String.valueOf(topic.id()), "attachments");
+            if (Files.exists(attDir)) {
+                try (var entries = Files.list(attDir)) {
+                    for (Path att : entries.toList()) {
+                        if (Files.isRegularFile(att)) {
+                            googleService.uploadFileToDrive(att.toString(), topicFolderId, null, null);
+                        }
+                    }
+                }
+            }
+
+            return pdfUrl;
+        } catch (Exception ex) {
+            throw new RuntimeException("Failed to upload private topic to Drive", ex);
+        }
+    }
+
+    private synchronized String getPrivateTopicsDriveFolder() {
+        if (drivePrivateTopicsFolderId == null) {
+            drivePrivateTopicsFolderId = googleService.getOrCreateDriveFolder(
+                    "Mes messages privés", googleService.getRootDriveFolderId());
+        }
+        return drivePrivateTopicsFolderId;
+    }
+
+    public boolean isPrivateTopicOnDisk(long topicId) {
+        return repository.existsByMateraId("private_topic:" + topicId);
+    }
+
+    public int getStoredPrivateTopicMessageCount(long topicId) {
+        return repository.findByMateraId("private_topic:" + topicId).map(e -> {
+            if (e.getMetadataJson() == null) return -1;
+            try {
+                PrivateTopic stored = new ObjectMapper().readValue(e.getMetadataJson(), PrivateTopic.class);
+                return stored.messages() != null ? stored.messages().size() : 0;
+            } catch (Exception ex) {
+                return -1;
+            }
+        }).orElse(-1);
+    }
+
+    @Transactional
+    public void purgePrivateTopicsFromDatabase() {
+        repository.deleteByTypeIn(List.of("PRIVATE_TOPIC"));
+    }
+
+    public void purgePrivateTopicFiles() throws IOException {
+        Path dir = Paths.get("data", "exported", "private_topics");
+        if (Files.exists(dir)) {
+            deleteRecursively(dir);
+        }
+    }
+
+    public List<PrivateTopicInfo> listPrivateTopics() {
+        List<ExportedItem> items = repository.findByMateraIdStartingWith("private_topic:");
+        List<PrivateTopicInfo> result = new ArrayList<>();
+        ObjectMapper mapper = new ObjectMapper();
+        for (ExportedItem e : items) {
+            long topicId = Long.parseLong(e.getMateraId().replace("private_topic:", ""));
+            String title = "(unknown)";
+            int messageCount = 0;
+            if (e.getMetadataJson() != null) {
+                try {
+                    PrivateTopic topic = mapper.readValue(e.getMetadataJson(), PrivateTopic.class);
+                    title = topic.title() != null ? topic.title() : "(no title)";
+                    messageCount = topic.messages() != null ? topic.messages().size() : 0;
+                } catch (Exception ex) {
+                    log.warn("Could not deserialize topic metadata for {}: {}", topicId, ex.getMessage());
+                }
+            }
+            result.add(new PrivateTopicInfo(topicId, e.getId(), title, messageCount,
+                    Boolean.TRUE.equals(e.getExported()), e.getGoogleUrl()));
+        }
+        return result;
+    }
+
+    /**
+     * Fetches a private topic from Matera, generates its PDF, saves it to disk and uploads it to
+     * Google Drive in one step. Idempotent: if the topic is already on Drive, this is a no-op.
+     */
+    public void exportPrivateTopicFromMatera(long topicId) throws IOException {
+        PrivateTopic full = materaApiService.getPrivateTopic(topicId);
+        self.savePrivateTopicExport(full);
+        repository.findByMateraId("private_topic:" + topicId).ifPresent(item -> {
+            try {
+                self.exportItemToGoogle(item.getId());
+            } catch (Exception ex) {
+                throw new RuntimeException("Drive upload failed for private topic " + topicId, ex);
+            }
+        });
+    }
+
+    // ── End private topic methods ──────────────────────────────────────────────
 
     @Transactional
     public void purgeDatabase() {

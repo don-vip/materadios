@@ -37,6 +37,7 @@ import eu.materadios.api.Mutation;
 import eu.materadios.api.MutationsResponse;
 import eu.materadios.api.Owner;
 import eu.materadios.api.OwnersResponse;
+import eu.materadios.api.PrivateTopic;
 import eu.materadios.api.PrivateTopicsResponse;
 import eu.materadios.api.Project;
 import eu.materadios.api.ProjectsResponse;
@@ -210,6 +211,13 @@ public class MateraApiService {
                 "private_topics?includes[author]=true&includes[messages][author]=true&includes[read_states][app_user]=true&includes[recipients]=true&order[MAX(private_messages.created_at)]=desc"
                         + paging(25, after),
                 PrivateTopicsResponse.class);
+    }
+
+    public PrivateTopic getPrivateTopic(long id) {
+        return callApi("private_topics/" + id
+                + "?includes%5Bauthor%5D=true&includes%5Bmessages%5D%5Bauthor%5D=true"
+                + "&includes%5Bmessages%5D%5Bdocuments%5D%5Bfile%5D=true&includes%5Brecipients%5D=true",
+                PrivateTopic.class);
     }
 
     public List<Project> getProjects() {

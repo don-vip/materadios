@@ -15,6 +15,9 @@ import org.springframework.stereotype.Service;
 
 import eu.materadios.api.MailboxThread;
 import eu.materadios.api.MailboxThreadsResponse;
+import eu.materadios.api.PrivateTopic;
+import eu.materadios.api.PrivateTopicsResponse;
+import eu.materadios.repository.ExportedItemRepository;
 
 @Service
 public class AutoExportService {
@@ -42,10 +45,13 @@ public class AutoExportService {
 
     private final MateraApiService materaApiService;
     private final ExportService exportService;
+    private final ExportedItemRepository repository;
 
-    public AutoExportService(MateraApiService materaApiService, ExportService exportService) {
+    public AutoExportService(MateraApiService materaApiService, ExportService exportService,
+            ExportedItemRepository repository) {
         this.materaApiService = materaApiService;
         this.exportService = exportService;
+        this.repository = repository;
     }
 
     public Status getStatus() {
@@ -142,10 +148,7 @@ public class AutoExportService {
                 // Idempotent: only imports emails with exported=false
                 exportService.exportThreadToGoogle(threadId);
                 // Count newly added emails (those just written to disk)
-                int newCount = full.emails() == null ? 0 : (int) full.emails().stream()
-                        .filter(e -> !exportService.isEmailOnDisk(full.id(), e.id()))
-                        .count();
-                // isEmailOnDisk is called after export, so newCount ≈ 0 now; use preview count instead
+                // Use the preview count captured before export (isEmailOnDisk after export would give ~0)
                 int count = (int) Math.max(entry[1], 1);
                 String subject = full.emails() != null && !full.emails().isEmpty()
                         ? full.emails().get(0).subject() : "(no subject)";
@@ -154,6 +157,43 @@ public class AutoExportService {
             } catch (Exception ex) {
                 log.error("Auto-export: failed thread {}", threadId, ex);
             }
+        }
+
+        // Check private topics (all pages)
+        try {
+            String ptAfter = null;
+            do {
+                PrivateTopicsResponse ptPage = materaApiService.getPrivateTopics(ptAfter);
+                for (PrivateTopic preview : ptPage.results()) {
+                    if (!enabled.get()) break;
+                    long topicId = preview.id();
+                    int storedCount = exportService.getStoredPrivateTopicMessageCount(topicId);
+                    int previewCount = preview.messages() != null ? preview.messages().size() : 0;
+                    if (storedCount == -1 || storedCount < previewCount) {
+                        // New topic or new messages added
+                        try {
+                            PrivateTopic full = materaApiService.getPrivateTopic(topicId);
+                            exportService.savePrivateTopicExport(full);
+                            repository.findByMateraId("private_topic:" + topicId).ifPresent(item -> {
+                                try {
+                                    exportService.exportItemToGoogle(item.getId());
+                                } catch (Exception ex) {
+                                    log.error("Auto-export: failed to export private topic {} to Drive", topicId, ex);
+                                }
+                            });
+                            String subject = full.title() != null ? full.title() : "(no title)";
+                            int count = full.messages() != null ? full.messages().size() : 0;
+                            newEvents.add(new ExportEvent(Instant.now(), topicId, subject, count));
+                            log.info("Auto-export: exported private topic {} ({})", topicId, subject);
+                        } catch (Exception ex) {
+                            log.error("Auto-export: failed private topic {}", topicId, ex);
+                        }
+                    }
+                }
+                ptAfter = ptPage.meta().has_next_page() ? ptPage.meta().end_cursor() : null;
+            } while (ptAfter != null && enabled.get());
+        } catch (Exception ex) {
+            log.warn("Auto-export: could not fetch private topics: {}", ex.getMessage());
         }
 
         synchronized (recentEvents) {

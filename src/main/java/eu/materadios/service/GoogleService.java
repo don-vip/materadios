@@ -195,7 +195,7 @@ public class GoogleService {
                 throw new RuntimeException("Drive folder search failed: " + resp.statusCode() + " " + resp.body());
             }
             JsonNode files = mapper.readTree(resp.body()).path("files");
-            return files.isArray() && files.size() > 0 ? files.get(0).path("id").asText() : null;
+            return files.isArray() && files.size() > 0 ? files.get(0).path("id").asString() : null;
         } catch (IOException | InterruptedException e) {
             throw new RuntimeException("Failed to search Drive folder: " + name, e);
         }
@@ -217,7 +217,7 @@ public class GoogleService {
             if (resp.statusCode() >= 300) {
                 throw new RuntimeException("Drive folder create failed: " + resp.statusCode() + " " + resp.body());
             }
-            return mapper.readTree(resp.body()).path("id").asText();
+            return mapper.readTree(resp.body()).path("id").asString();
         } catch (IOException | InterruptedException e) {
             throw new RuntimeException("Failed to create Drive folder: " + name, e);
         }
@@ -276,7 +276,7 @@ public class GoogleService {
                 int status = response.getCode();
                 if (status >= 200 && status < 300) {
                     String resp = new String(response.getEntity().getContent().readAllBytes());
-                    String fileId = extractJsonString(resp, "id");
+                    String fileId = mapper.readTree(resp).path("id").asString();
                     return "https://drive.google.com/file/d/" + fileId + "/view";
                 } else {
                     String err = response.getEntity() != null
@@ -307,7 +307,7 @@ public class GoogleService {
             if (resp.statusCode() >= 300) return null;
             JsonNode messages = mapper.readTree(resp.body()).path("messages");
             if (messages.isArray() && messages.size() > 0) {
-                return messages.get(0).path("id").asText();
+                return messages.get(0).path("id").asString();
             }
             return null;
         } catch (IOException | InterruptedException e) {
@@ -384,7 +384,7 @@ public class GoogleService {
                         ? new String(response.getEntity().getContent().readAllBytes())
                         : "";
                 if (status >= 200 && status < 300) {
-                    String messageId = extractJsonString(resp, "id");
+                    String messageId = mapper.readTree(resp).path("id").asString();
                     return "https://mail.google.com/mail/u/0/#" + (isSent ? "sent" : "inbox") + "/" + messageId;
                 } else {
                     throw new RuntimeException("Gmail import failed: " + status + " " + resp);
@@ -438,15 +438,6 @@ public class GoogleService {
         return props;
     }
 
-    private static String extractJsonString(String json, String key) {
-        String search = "\"" + key + "\":\"";
-        int start = json.indexOf(search);
-        if (start < 0) return "";
-        start += search.length();
-        int end = json.indexOf('"', start);
-        return end > start ? json.substring(start, end) : "";
-    }
-
     /**
      * Send an email through Gmail API using a raw RFC822 message file (.eml).
      * Returns a URL pointing to the message in Gmail web UI when possible.
@@ -469,7 +460,7 @@ public class GoogleService {
                 int status = response.getCode();
                 if (status >= 200 && status < 300) {
                     String resp = new String(response.getEntity().getContent().readAllBytes());
-                    String messageId = extractJsonString(resp, "id");
+                    String messageId = mapper.readTree(resp).path("id").asString();
                     return "https://mail.google.com/mail/u/0/#sent/" + messageId;
                 } else {
                     String err = response.getEntity() != null
