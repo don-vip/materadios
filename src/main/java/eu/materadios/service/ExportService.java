@@ -35,6 +35,7 @@ import eu.materadios.api.DocumentFolder;
 import eu.materadios.api.DocumentsResponse;
 import eu.materadios.api.MailboxThread;
 import eu.materadios.api.PrivateTopic;
+import eu.materadios.api.Topic;
 import eu.materadios.model.ExportedItem;
 import eu.materadios.model.MailboxExportMetadata;
 import eu.materadios.repository.ExportedItemRepository;
@@ -50,6 +51,7 @@ public class ExportService {
     private final Map<Long, String> driveFolderCache = new HashMap<>();
 
     private volatile String drivePrivateTopicsFolderId;
+    private volatile String driveTopicsFolderId;
 
     private static final DateTimeFormatter RFC_2822 =
             DateTimeFormatter.ofPattern("EEE, dd MMM yyyy HH:mm:ss Z", Locale.ENGLISH);
@@ -59,21 +61,27 @@ public class ExportService {
     private final MateraApiService materaApiService;
     private final GoogleService googleService;
     private final PrivateTopicPdfService pdfService;
+    private final TopicPdfService topicPdfService;
     @Autowired
     private ExportService self;
 
     public ExportService(ExportedItemRepository repository, ProjectLabelRepository projectLabelRepository,
             MateraApiService materaApiService, GoogleService googleService,
-            PrivateTopicPdfService pdfService) {
+            PrivateTopicPdfService pdfService, TopicPdfService topicPdfService) {
         this.repository = repository;
         this.projectLabelRepository = projectLabelRepository;
         this.materaApiService = materaApiService;
         this.googleService = googleService;
         this.pdfService = pdfService;
+        this.topicPdfService = topicPdfService;
     }
 
     /** Information about a stored private topic, derived from ExportedItem metadata. */
     public record PrivateTopicInfo(long topicId, long itemId, String title, int messageCount,
+            boolean exported, String googleUrl) {}
+
+    /** Information about a stored public topic (publication), derived from ExportedItem metadata. */
+    public record TopicInfo(long topicId, long itemId, String title, int messageCount,
             boolean exported, String googleUrl) {}
 
     /**
@@ -126,6 +134,28 @@ public class ExportService {
                 }
             }
             String url = exportPrivateTopicToDrive(e);
+            e.setGoogleUrl(url);
+            e.setExported(true);
+            e.setExportedAt(Instant.now());
+            repository.save(e);
+            return e;
+        }
+
+        // Public topics (publications): generate PDF and upload to Drive
+        if ("TOPIC".equalsIgnoreCase(e.getType())) {
+            if (Boolean.TRUE.equals(e.getExported())) return e;
+            if (e.getLocalPath() == null || !java.nio.file.Files.exists(Path.of(e.getLocalPath()))) {
+                try {
+                    long topicId = Long.parseLong(e.getMateraId().replace("topic:", ""));
+                    Topic full = materaApiService.getTopic(topicId);
+                    self.saveTopicExport(full);
+                    e = repository.findById(id)
+                            .orElseThrow(() -> new IllegalArgumentException("Item not found after re-save"));
+                } catch (IOException ex) {
+                    throw new RuntimeException("Failed to re-generate topic PDF before Drive upload", ex);
+                }
+            }
+            String url = exportTopicToDrive(e);
             e.setGoogleUrl(url);
             e.setExported(true);
             e.setExportedAt(Instant.now());
@@ -766,6 +796,157 @@ public class ExportService {
     }
 
     // ── End private topic methods ──────────────────────────────────────────────
+
+    // ── Public topic (publication) methods ────────────────────────────────────
+
+    @Transactional
+    public void saveTopicExport(Topic topic) throws IOException {
+        ObjectMapper mapper = new ObjectMapper();
+        String materaId = "topic:" + topic.id();
+
+        repository.findByMateraId(materaId).ifPresent(existing -> {
+            if (existing.getLocalPath() != null) {
+                try {
+                    Path oldDir = Path.of(existing.getLocalPath()).getParent();
+                    if (oldDir != null && Files.exists(oldDir)) {
+                        deleteRecursively(oldDir);
+                    }
+                } catch (IOException ex) {
+                    log.warn("Could not delete old topic dir for {}: {}", topic.id(), ex.getMessage());
+                }
+            }
+            repository.delete(existing);
+        });
+
+        Path dir = Paths.get("data", "exported", "topics", String.valueOf(topic.id()));
+        Files.createDirectories(dir);
+
+        TopicPdfService.PdfResult result = topicPdfService.generate(topic, dir);
+
+        ExportedItem item = new ExportedItem();
+        item.setMateraId(materaId);
+        item.setType("TOPIC");
+        item.setLocalPath(result.pdfPath().toString());
+        item.setMetadataJson(mapper.writeValueAsString(topic));
+        repository.save(item);
+
+        log.info("Exported topic {} to {}", topic.id(), result.pdfPath());
+    }
+
+    @Transactional
+    public void resetTopicExported(Long id) throws IOException {
+        ExportedItem e = repository.findById(id)
+                .orElseThrow(() -> new IllegalArgumentException("Item not found: " + id));
+        long topicId = Long.parseLong(e.getMateraId().replace("topic:", ""));
+        Topic full = materaApiService.getTopic(topicId);
+        self.saveTopicExport(full);
+        repository.findByMateraId("topic:" + topicId).ifPresent(updated -> {
+            updated.setExported(false);
+            updated.setGoogleUrl(null);
+            updated.setExportedAt(null);
+            repository.save(updated);
+        });
+    }
+
+    private String exportTopicToDrive(ExportedItem e) {
+        try {
+            ObjectMapper mapper = new ObjectMapper();
+            Topic topic = mapper.readValue(e.getMetadataJson(), Topic.class);
+            String folderName = topic.id() + " - " + sanitizeFilename(
+                    topic.title() != null ? topic.title() : "topic-" + topic.id());
+            String topicFolderId = googleService.getOrCreateDriveFolder(folderName, getTopicsDriveFolder());
+
+            String pdfUrl = googleService.uploadFileToDrive(e.getLocalPath(), topicFolderId, null, null);
+
+            Path attDir = Paths.get("data", "exported", "topics", String.valueOf(topic.id()), "attachments");
+            if (Files.exists(attDir)) {
+                try (var entries = Files.list(attDir)) {
+                    for (Path att : entries.toList()) {
+                        if (Files.isRegularFile(att)) {
+                            googleService.uploadFileToDrive(att.toString(), topicFolderId, null, null);
+                        }
+                    }
+                }
+            }
+
+            return pdfUrl;
+        } catch (Exception ex) {
+            throw new RuntimeException("Failed to upload topic to Drive", ex);
+        }
+    }
+
+    private synchronized String getTopicsDriveFolder() {
+        if (driveTopicsFolderId == null) {
+            driveTopicsFolderId = googleService.getOrCreateDriveFolder(
+                    "Mes publications", googleService.getRootDriveFolderId());
+        }
+        return driveTopicsFolderId;
+    }
+
+    public boolean isTopicOnDisk(long topicId) {
+        return repository.existsByMateraId("topic:" + topicId);
+    }
+
+    public int getStoredTopicMessageCount(long topicId) {
+        return repository.findByMateraId("topic:" + topicId).map(e -> {
+            if (e.getMetadataJson() == null) return -1;
+            try {
+                Topic stored = new ObjectMapper().readValue(e.getMetadataJson(), Topic.class);
+                return stored.messages() != null ? stored.messages().size() : 0;
+            } catch (Exception ex) {
+                return -1;
+            }
+        }).orElse(-1);
+    }
+
+    @Transactional
+    public void purgeTopicsFromDatabase() {
+        repository.deleteByTypeIn(List.of("TOPIC"));
+    }
+
+    public void purgeTopicFiles() throws IOException {
+        Path dir = Paths.get("data", "exported", "topics");
+        if (Files.exists(dir)) {
+            deleteRecursively(dir);
+        }
+    }
+
+    public List<TopicInfo> listTopics() {
+        List<ExportedItem> items = repository.findByMateraIdStartingWith("topic:");
+        List<TopicInfo> result = new ArrayList<>();
+        ObjectMapper mapper = new ObjectMapper();
+        for (ExportedItem e : items) {
+            long topicId = Long.parseLong(e.getMateraId().replace("topic:", ""));
+            String title = "(unknown)";
+            int messageCount = 0;
+            if (e.getMetadataJson() != null) {
+                try {
+                    Topic topic = mapper.readValue(e.getMetadataJson(), Topic.class);
+                    title = topic.title() != null ? topic.title() : "(no title)";
+                    messageCount = topic.messages() != null ? topic.messages().size() : 0;
+                } catch (Exception ex) {
+                    log.warn("Could not deserialize topic metadata for {}: {}", topicId, ex.getMessage());
+                }
+            }
+            result.add(new TopicInfo(topicId, e.getId(), title, messageCount,
+                    Boolean.TRUE.equals(e.getExported()), e.getGoogleUrl()));
+        }
+        return result;
+    }
+
+    public void exportTopicFromMatera(long topicId) throws IOException {
+        Topic full = materaApiService.getTopic(topicId);
+        self.saveTopicExport(full);
+        repository.findByMateraId("topic:" + topicId).ifPresent(item -> {
+            try {
+                self.exportItemToGoogle(item.getId());
+            } catch (Exception ex) {
+                throw new RuntimeException("Drive upload failed for topic " + topicId, ex);
+            }
+        });
+    }
+
+    // ── End public topic methods ───────────────────────────────────────────────
 
     @Transactional
     public void purgeDatabase() {

@@ -17,6 +17,8 @@ import eu.materadios.api.MailboxThread;
 import eu.materadios.api.MailboxThreadsResponse;
 import eu.materadios.api.PrivateTopic;
 import eu.materadios.api.PrivateTopicsResponse;
+import eu.materadios.api.Topic;
+import eu.materadios.api.TopicsResponse;
 import eu.materadios.repository.ExportedItemRepository;
 
 @Service
@@ -194,6 +196,42 @@ public class AutoExportService {
             } while (ptAfter != null && enabled.get());
         } catch (Exception ex) {
             log.warn("Auto-export: could not fetch private topics: {}", ex.getMessage());
+        }
+
+        // Check public topics / publications (all pages)
+        try {
+            String topicAfter = null;
+            do {
+                TopicsResponse topicPage = materaApiService.getTopics(topicAfter);
+                for (Topic preview : topicPage.results()) {
+                    if (!enabled.get()) break;
+                    long topicId = preview.id();
+                    int storedCount = exportService.getStoredTopicMessageCount(topicId);
+                    int previewCount = preview.messages() != null ? preview.messages().size() : 0;
+                    if (storedCount == -1 || storedCount < previewCount) {
+                        try {
+                            Topic full = materaApiService.getTopic(topicId);
+                            exportService.saveTopicExport(full);
+                            repository.findByMateraId("topic:" + topicId).ifPresent(item -> {
+                                try {
+                                    exportService.exportItemToGoogle(item.getId());
+                                } catch (Exception ex) {
+                                    log.error("Auto-export: failed to export topic {} to Drive", topicId, ex);
+                                }
+                            });
+                            String subject = full.title() != null ? full.title() : "(no title)";
+                            int count = full.messages() != null ? full.messages().size() : 0;
+                            newEvents.add(new ExportEvent(Instant.now(), topicId, subject, count));
+                            log.info("Auto-export: exported topic {} ({})", topicId, subject);
+                        } catch (Exception ex) {
+                            log.error("Auto-export: failed topic {}", topicId, ex);
+                        }
+                    }
+                }
+                topicAfter = topicPage.meta().has_next_page() ? topicPage.meta().end_cursor() : null;
+            } while (topicAfter != null && enabled.get());
+        } catch (Exception ex) {
+            log.warn("Auto-export: could not fetch topics: {}", ex.getMessage());
         }
 
         synchronized (recentEvents) {

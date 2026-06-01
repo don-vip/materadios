@@ -6,7 +6,7 @@ import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 
 @JsonIgnoreProperties(ignoreUnknown = true)
 public record Document(long id, String name, String kind, Long folder_id, long building_id,
-        boolean materani_only, boolean visible_by_owners, boolean has_associated_invoice,
+        Boolean materani_only, Boolean visible_by_owners, Boolean has_associated_invoice,
         OffsetDateTime created_at, OffsetDateTime updated_at, DocumentFile file) {
 
     @JsonIgnoreProperties(ignoreUnknown = true)

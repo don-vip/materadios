@@ -87,6 +87,20 @@
             <input type="hidden" name="filter" th:value="${filter}" />
             <button type="submit" class="btn btn-sm btn-outline-danger"><i class="bi bi-trash me-1"></i>Purge documents</button>
         </form>
+        <!-- Publication-specific actions (visible on topic tab) -->
+        <form method="post" action="/export/all/topics" style="display:inline"
+              th:if="${tab == 'topic' and !bulkTopicStatus.running()}"
+              onsubmit="return confirm('This will export ALL publications from Matera as PDFs to Google Drive. It may take a while. Continue?')">
+            <input type="hidden" name="tab" th:value="${tab}" />
+            <input type="hidden" name="filter" th:value="${filter}" />
+            <button type="submit" class="btn btn-sm btn-primary"><i class="bi bi-megaphone me-1"></i>Export all publications</button>
+        </form>
+        <form method="post" action="/admin/purge/topics" style="display:inline"
+              onsubmit="return confirm('Delete all publication records from the database AND all local PDF files? Google Drive exports are not affected.')">
+            <input type="hidden" name="tab" th:value="${tab}" />
+            <input type="hidden" name="filter" th:value="${filter}" />
+            <button type="submit" class="btn btn-sm btn-outline-danger"><i class="bi bi-trash me-1"></i>Purge publications</button>
+        </form>
         <!-- Private-topic-specific actions (visible on private-topic tab) -->
         <form method="post" action="/export/all/private-topics" style="display:inline"
               th:if="${tab == 'private-topic' and !bulkPtStatus.running()}"
@@ -220,6 +234,39 @@
         </div>
     </div>
 
+    <!-- Bulk publication export status banner -->
+    <div id="bulk-topic-status-banner"
+         th:data-running="${bulkTopicStatus.running()}"
+         th:data-phase="${bulkTopicStatus.phase()}"
+         th:unless="${bulkTopicStatus.phase() == 'idle'}"
+         class="alert alert-dismissible py-2 mb-3"
+         th:classappend="${bulkTopicStatus.running()} ? ' alert-info' : (${bulkTopicStatus.phase() == 'done'} ? ' alert-success' : (${bulkTopicStatus.phase() == 'failed'} ? ' alert-danger' : ' alert-warning'))">
+        <div class="d-flex align-items-center gap-3 flex-wrap">
+            <span th:if="${bulkTopicStatus.running()}" class="spinner-border spinner-border-sm" role="status"></span>
+            <span id="bulk-topic-status-text">
+                <strong th:switch="${bulkTopicStatus.phase()}">
+                    <span th:case="'running'"><i class="bi bi-megaphone me-1"></i>Publication export in progress…</span>
+                    <span th:case="'done'">Publication export complete.</span>
+                    <span th:case="'cancelled'">Publication export cancelled.</span>
+                    <span th:case="'failed'">Publication export failed.</span>
+                </strong>
+                &nbsp;Topics:&nbsp;<span id="bulk-topic-topics" th:text="${bulkTopicStatus.topicsProcessed()}"></span>
+                <span th:if="${bulkTopicStatus.errorsCount() > 0}">
+                    &nbsp;|&nbsp;<span class="text-danger">Errors:&nbsp;<span id="bulk-topic-errors" th:text="${bulkTopicStatus.errorsCount()}"></span></span>
+                </span>
+                <span th:if="${bulkTopicStatus.lastError()}" class="text-danger small ms-2" id="bulk-topic-last-error"
+                      th:text="${bulkTopicStatus.lastError()}"></span>
+            </span>
+            <form th:if="${bulkTopicStatus.running()}" method="post" action="/export/all/topics/cancel" style="display:inline">
+                <input type="hidden" name="tab" th:value="${tab}" />
+                <input type="hidden" name="filter" th:value="${filter}" />
+                <button type="submit" class="btn btn-sm btn-outline-danger">
+                    <i class="bi bi-stop-circle me-1"></i>Cancel
+                </button>
+            </form>
+        </div>
+    </div>
+
     <div th:if="${message}" class="alert alert-success alert-dismissible py-2" role="alert">
         <span th:text="${message}"></span>
         <button type="button" class="btn-close" data-bs-dismiss="alert"></button>
@@ -266,6 +313,13 @@
                    th:href="@{/(tab='private-topic',filter=${filter})}">
                     <i class="bi bi-chat-text me-1"></i>Private Topics
                     <span class="badge bg-secondary ms-1" th:text="${ptTotal}"></span>
+                </a>
+            </li>
+            <li class="nav-item">
+                <a class="nav-link" th:classappend="${tab == 'topic'} ? ' active' : ''"
+                   th:href="@{/(tab='topic',filter=${filter})}">
+                    <i class="bi bi-megaphone me-1"></i>Publications
+                    <span class="badge bg-secondary ms-1" th:text="${topicTotal}"></span>
                 </a>
             </li>
         </ul>
@@ -447,6 +501,61 @@
                     <form th:action="@{/admin/reset/private-topic/{id}(id=${pt.itemId()})}" method="post"
                           style="display:inline"
                           onsubmit="return confirm('Re-generate the PDF for this topic and reset Drive export flag?')">
+                        <input type="hidden" name="filter" th:value="${filter}" />
+                        <button class="btn btn-sm btn-outline-warning" type="submit" title="Reset export flag">
+                            <i class="bi bi-arrow-counterclockwise me-1"></i>Reset
+                        </button>
+                    </form>
+                </td>
+            </tr>
+            </tbody>
+        </table>
+    </div>
+
+    <!-- PUBLICATIONS tab -->
+    <div th:if="${tab == 'topic'}" class="mt-2">
+        <div th:if="${#lists.isEmpty(publicTopics)}" class="text-muted text-center py-4">
+            <i class="bi bi-megaphone display-5 d-block mb-2"></i>
+            <span th:text="${filter == 'exported'} ? 'No publications on Google Drive yet.' : 'All publications have been exported to Drive.'"></span>
+        </div>
+        <table th:unless="${#lists.isEmpty(publicTopics)}" class="table table-sm table-hover align-middle">
+            <thead class="table-light">
+                <tr>
+                    <th>Topic ID</th>
+                    <th>Title</th>
+                    <th class="text-center">Messages</th>
+                    <th>Status</th>
+                    <th>Actions</th>
+                </tr>
+            </thead>
+            <tbody>
+            <tr th:each="t : ${publicTopics}">
+                <td>
+                    <a th:href="@{/matera/topics}" target="_blank"
+                       class="text-decoration-none font-monospace small" th:text="${t.topicId()}"></a>
+                </td>
+                <td class="text-truncate" style="max-width:400px" th:text="${t.title()}"></td>
+                <td class="text-center">
+                    <span class="badge bg-light text-dark border" th:text="${t.messageCount()}"></span>
+                </td>
+                <td>
+                    <span th:if="${t.exported()}" class="badge bg-success"><i class="bi bi-google me-1"></i>On Drive</span>
+                    <span th:unless="${t.exported()}" class="badge bg-warning text-dark"><i class="bi bi-clock me-1"></i>Pending</span>
+                </td>
+                <td class="text-nowrap">
+                    <form th:unless="${t.exported()}"
+                          th:action="@{/export/item/{id}(id=${t.itemId()})}" method="post" style="display:inline">
+                        <input type="hidden" name="tab" th:value="${tab}" />
+                        <input type="hidden" name="filter" th:value="${filter}" />
+                        <button class="btn btn-sm btn-outline-success" type="submit">
+                            <i class="bi bi-google me-1"></i>Export to Drive
+                        </button>
+                    </form>
+                    <a th:if="${t.googleUrl()}" th:href="${t.googleUrl()}" target="_blank"
+                       class="btn btn-sm btn-link p-0"><i class="bi bi-box-arrow-up-right"></i></a>
+                    <form th:action="@{/admin/reset/topic/{id}(id=${t.itemId()})}" method="post"
+                          style="display:inline"
+                          onsubmit="return confirm('Re-generate the PDF for this publication and reset Drive export flag?')">
                         <input type="hidden" name="filter" th:value="${filter}" />
                         <button class="btn btn-sm btn-outline-warning" type="submit" title="Reset export flag">
                             <i class="bi bi-arrow-counterclockwise me-1"></i>Reset
@@ -735,6 +844,84 @@
         pollInterval = setInterval(async () => {
             try {
                 const resp = await fetch('/export/all/private-topics/status');
+                const s = await resp.json();
+                updateBanner(s);
+                if (!s.running) { clearInterval(pollInterval); pollInterval = null; }
+            } catch (_) { /* ignore */ }
+        }, 1000);
+    }
+
+    if (banner && banner.dataset.running === 'true') {
+        startPolling();
+    }
+})();
+
+// ── Bulk publication export polling ───────────────────────────────────────────
+(function () {
+    const banner = document.getElementById('bulk-topic-status-banner');
+    let pollInterval = null;
+
+    function phaseClass(phase) {
+        if (phase === 'running') return 'alert-info';
+        if (phase === 'done')    return 'alert-success';
+        if (phase === 'failed')  return 'alert-danger';
+        return 'alert-warning';
+    }
+
+    function updateBanner(s) {
+        if (s.phase === 'idle') {
+            if (banner) banner.style.display = 'none';
+            return;
+        }
+        if (!banner) { location.reload(); return; }
+
+        banner.style.display = '';
+        banner.classList.remove('alert-info', 'alert-success', 'alert-danger', 'alert-warning');
+        banner.classList.add(phaseClass(s.phase));
+
+        const spinner = banner.querySelector('.spinner-border');
+        if (s.running) {
+            if (!spinner) {
+                const sp = document.createElement('span');
+                sp.className = 'spinner-border spinner-border-sm';
+                sp.setAttribute('role', 'status');
+                banner.querySelector('.d-flex').prepend(sp);
+            }
+        } else {
+            if (spinner) spinner.remove();
+        }
+
+        const topics  = document.getElementById('bulk-topic-topics');
+        const errors  = document.getElementById('bulk-topic-errors');
+        const lastErr = document.getElementById('bulk-topic-last-error');
+        if (topics)  topics.textContent  = s.topicsProcessed;
+        if (errors)  errors.textContent  = s.errorsCount;
+        if (lastErr) lastErr.textContent = s.lastError || '';
+
+        let cancelForm = banner.querySelector('form[action="/export/all/topics/cancel"]');
+        if (s.running && !cancelForm) {
+            const params = new URLSearchParams(location.search);
+            const curTab = params.get('tab') || 'email';
+            const curFilter = params.get('filter') || 'pending';
+            cancelForm = document.createElement('form');
+            cancelForm.method = 'post';
+            cancelForm.action = '/export/all/topics/cancel';
+            cancelForm.style.display = 'inline';
+            cancelForm.innerHTML = '<input type="hidden" name="tab" value="' + curTab + '">'
+                + '<input type="hidden" name="filter" value="' + curFilter + '">'
+                + '<button type="submit" class="btn btn-sm btn-outline-danger">'
+                + '<i class="bi bi-stop-circle me-1"></i>Cancel</button>';
+            banner.querySelector('.d-flex').appendChild(cancelForm);
+        } else if (!s.running && cancelForm) {
+            cancelForm.remove();
+        }
+    }
+
+    function startPolling() {
+        if (pollInterval) return;
+        pollInterval = setInterval(async () => {
+            try {
+                const resp = await fetch('/export/all/topics/status');
                 const s = await resp.json();
                 updateBanner(s);
                 if (!s.running) { clearInterval(pollInterval); pollInterval = null; }

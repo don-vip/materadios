@@ -11,11 +11,10 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 
+import org.openpdf.text.Chunk;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
-
-import org.openpdf.text.Chunk;
 import org.openpdf.text.Document;
 import org.openpdf.text.DocumentException;
 import org.openpdf.text.Element;
@@ -133,13 +132,12 @@ public class PrivateTopicPdfService {
         header.add(new Chunk(date, FONT_DATE));
         doc.add(header);
 
-        // Body text (split on line breaks)
+        // Body text — content is HTML, parse it to plain text blocks
         String content = msg.content();
         if (content != null && !content.isBlank()) {
-            String[] lines = content.split("\r\n|\n");
-            for (String line : lines) {
-                Paragraph p = new Paragraph(line.isEmpty() ? " " : line, FONT_BODY);
-                p.setSpacingBefore(1);
+            for (String block : TopicPdfService.htmlToTextBlocks(content)) {
+                Paragraph p = new Paragraph(block.isEmpty() ? " " : block, FONT_BODY);
+                p.setSpacingBefore(2);
                 doc.add(p);
             }
         }

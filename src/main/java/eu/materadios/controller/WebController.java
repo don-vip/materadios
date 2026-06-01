@@ -51,6 +51,7 @@ import eu.materadios.service.AutoExportService;
 import eu.materadios.service.BulkDocumentExportService;
 import eu.materadios.service.BulkEmailExportService;
 import eu.materadios.service.BulkPrivateTopicExportService;
+import eu.materadios.service.BulkTopicExportService;
 import eu.materadios.service.ExportService;
 import eu.materadios.service.GoogleService;
 import eu.materadios.service.MateraApiService;
@@ -69,6 +70,7 @@ public class WebController {
     private final BulkEmailExportService bulkEmailExportService;
     private final BulkDocumentExportService bulkDocumentExportService;
     private final BulkPrivateTopicExportService bulkPrivateTopicExportService;
+    private final BulkTopicExportService bulkTopicExportService;
     private final AutoExportService autoExportService;
 
     public WebController(ExportService exportService, MateraApiService materaApiService,
@@ -76,6 +78,7 @@ public class WebController {
             BulkEmailExportService bulkEmailExportService,
             BulkDocumentExportService bulkDocumentExportService,
             BulkPrivateTopicExportService bulkPrivateTopicExportService,
+            BulkTopicExportService bulkTopicExportService,
             AutoExportService autoExportService) {
         this.exportService = exportService;
         this.materaApiService = materaApiService;
@@ -84,6 +87,7 @@ public class WebController {
         this.bulkEmailExportService = bulkEmailExportService;
         this.bulkDocumentExportService = bulkDocumentExportService;
         this.bulkPrivateTopicExportService = bulkPrivateTopicExportService;
+        this.bulkTopicExportService = bulkTopicExportService;
         this.autoExportService = autoExportService;
     }
 
@@ -132,6 +136,13 @@ public class WebController {
                 .filter(pt -> "exported".equals(filter) ? pt.exported() : !pt.exported())
                 .toList();
 
+        // Publications (public topics) tab
+        List<ExportService.TopicInfo> allTopics = exportService.listTopics();
+        long topicTotal = allTopics.size();
+        List<ExportService.TopicInfo> publicTopics = allTopics.stream()
+                .filter(t -> "exported".equals(filter) ? t.exported() : !t.exported())
+                .toList();
+
         long emailTotal = all.stream().filter(e -> "EMAIL".equals(e.getType())).count();
         long docTotal = all.stream().filter(e -> "DOCUMENT".equals(e.getType())).count();
         long attTotal = all.stream().filter(e -> "EMAIL_ATTACHMENT".equals(e.getType())).count();
@@ -146,6 +157,8 @@ public class WebController {
         model.addAttribute("attachments", attachments);
         model.addAttribute("privateTopics", privateTopics);
         model.addAttribute("ptTotal", ptTotal);
+        model.addAttribute("publicTopics", publicTopics);
+        model.addAttribute("topicTotal", topicTotal);
         model.addAttribute("emailTotal", emailTotal);
         model.addAttribute("docTotal", docTotal);
         model.addAttribute("attTotal", attTotal);
@@ -153,6 +166,7 @@ public class WebController {
         model.addAttribute("bulkStatus", bulkEmailExportService.getStatus());
         model.addAttribute("bulkDocStatus", bulkDocumentExportService.getStatus());
         model.addAttribute("bulkPtStatus", bulkPrivateTopicExportService.getStatus());
+        model.addAttribute("bulkTopicStatus", bulkTopicExportService.getStatus());
         model.addAttribute("autoStatus", autoExportService.getStatus());
         return "index";
     }
@@ -484,6 +498,14 @@ public class WebController {
         } catch (Exception ex) {
             model.addAttribute("error", ex.getMessage());
         }
+        Set<Long> savedIds = new java.util.HashSet<>();
+        Set<Long> exportedIds = new java.util.HashSet<>();
+        for (ExportService.TopicInfo t : exportService.listTopics()) {
+            savedIds.add(t.topicId());
+            if (t.exported()) exportedIds.add(t.topicId());
+        }
+        model.addAttribute("savedTopicIds", savedIds);
+        model.addAttribute("exportedTopicIds", exportedIds);
         return "topics";
     }
 
@@ -728,6 +750,81 @@ public class WebController {
             ra.addFlashAttribute("errorDetail", stackTrace(ex));
         }
         return "redirect:/?tab=" + tab + "&filter=" + filter;
+    }
+
+    // ── Publications (public topics) endpoints ────────────────────────────────
+
+    @PostMapping("/export/all/topics")
+    public String exportAllTopics(
+            @RequestParam(defaultValue = "topic") String tab,
+            @RequestParam(defaultValue = "pending") String filter,
+            RedirectAttributes ra) {
+        boolean started = bulkTopicExportService.start();
+        if (!started) {
+            ra.addFlashAttribute("error", "A publication export job is already running.");
+        }
+        return "redirect:/?tab=" + tab + "&filter=" + filter;
+    }
+
+    @PostMapping("/export/all/topics/cancel")
+    public String cancelExportAllTopics(
+            @RequestParam(defaultValue = "topic") String tab,
+            @RequestParam(defaultValue = "pending") String filter,
+            RedirectAttributes ra) {
+        bulkTopicExportService.cancel();
+        return "redirect:/?tab=" + tab + "&filter=" + filter;
+    }
+
+    @GetMapping(value = "/export/all/topics/status", produces = "application/json")
+    @ResponseBody
+    public BulkTopicExportService.Status exportAllTopicsStatus() {
+        return bulkTopicExportService.getStatus();
+    }
+
+    @PostMapping("/admin/reset/topic/{id}")
+    public String resetTopicExported(@PathVariable Long id,
+            @RequestParam(defaultValue = "pending") String filter,
+            RedirectAttributes ra) {
+        try {
+            exportService.resetTopicExported(id);
+            ra.addFlashAttribute("message", "Publication " + id + " reset — ready to re-export to Drive.");
+        } catch (Exception ex) {
+            log.error("resetTopicExported {} failed", id, ex);
+            ra.addFlashAttribute("error", "Reset failed: " + ex.getMessage());
+            ra.addFlashAttribute("errorDetail", stackTrace(ex));
+        }
+        return "redirect:/?tab=topic&filter=" + filter;
+    }
+
+    @PostMapping("/admin/purge/topics")
+    public String purgeTopics(
+            @RequestParam(defaultValue = "topic") String tab,
+            @RequestParam(defaultValue = "pending") String filter,
+            RedirectAttributes ra) {
+        try {
+            exportService.purgeTopicsFromDatabase();
+            exportService.purgeTopicFiles();
+            ra.addFlashAttribute("message", "Publication records and files purged.");
+        } catch (Exception ex) {
+            log.error("purgeTopics failed", ex);
+            ra.addFlashAttribute("error", "Purge failed: " + ex.getMessage());
+            ra.addFlashAttribute("errorDetail", stackTrace(ex));
+        }
+        return "redirect:/?tab=" + tab + "&filter=" + filter;
+    }
+
+    @PostMapping("/export/topic/{topicId}")
+    public String exportTopic(@PathVariable long topicId, RedirectAttributes ra,
+            @RequestParam(value = "after", required = false) String after) {
+        try {
+            exportService.exportTopicFromMatera(topicId);
+            ra.addFlashAttribute("message", "Publication " + topicId + " exported to Drive.");
+        } catch (Exception ex) {
+            log.error("exportTopic {} failed", topicId, ex);
+            ra.addFlashAttribute("error", "Export failed: " + ex.getMessage());
+            ra.addFlashAttribute("errorDetail", stackTrace(ex));
+        }
+        return "redirect:/matera/topics" + (after != null ? "?after=" + after : "");
     }
 
     @PostMapping("/admin/purge/emails")
