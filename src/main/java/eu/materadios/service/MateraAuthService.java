@@ -338,7 +338,7 @@ public class MateraAuthService {
         }
     }
 
-    // expose base url for clients
+    /** Returns the configured Matera app base URL (e.g. https://app.matera.eu). */
     public String getBaseUrl() {
         return this.baseUrl;
     }

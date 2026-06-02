@@ -55,6 +55,7 @@ import eu.materadios.service.BulkTopicExportService;
 import eu.materadios.service.ExportService;
 import eu.materadios.service.GoogleService;
 import eu.materadios.service.MateraApiService;
+import eu.materadios.service.OwnerExportService;
 
 @Controller
 public class WebController {
@@ -72,6 +73,7 @@ public class WebController {
     private final BulkPrivateTopicExportService bulkPrivateTopicExportService;
     private final BulkTopicExportService bulkTopicExportService;
     private final AutoExportService autoExportService;
+    private final OwnerExportService ownerExportService;
 
     public WebController(ExportService exportService, MateraApiService materaApiService,
             GoogleService googleService, ProjectLabelRepository projectLabelRepository,
@@ -79,7 +81,8 @@ public class WebController {
             BulkDocumentExportService bulkDocumentExportService,
             BulkPrivateTopicExportService bulkPrivateTopicExportService,
             BulkTopicExportService bulkTopicExportService,
-            AutoExportService autoExportService) {
+            AutoExportService autoExportService,
+            OwnerExportService ownerExportService) {
         this.exportService = exportService;
         this.materaApiService = materaApiService;
         this.googleService = googleService;
@@ -89,6 +92,7 @@ public class WebController {
         this.bulkPrivateTopicExportService = bulkPrivateTopicExportService;
         this.bulkTopicExportService = bulkTopicExportService;
         this.autoExportService = autoExportService;
+        this.ownerExportService = ownerExportService;
     }
 
     @GetMapping("/")
@@ -167,6 +171,7 @@ public class WebController {
         model.addAttribute("bulkDocStatus", bulkDocumentExportService.getStatus());
         model.addAttribute("bulkPtStatus", bulkPrivateTopicExportService.getStatus());
         model.addAttribute("bulkTopicStatus", bulkTopicExportService.getStatus());
+        model.addAttribute("ownerExportStatus", ownerExportService.getStatus());
         model.addAttribute("autoStatus", autoExportService.getStatus());
         return "index";
     }
@@ -825,6 +830,36 @@ public class WebController {
             ra.addFlashAttribute("errorDetail", stackTrace(ex));
         }
         return "redirect:/matera/topics" + (after != null ? "?after=" + after : "");
+    }
+
+    // ── Owner (copropriétaires) export endpoints ──────────────────────────────
+
+    @PostMapping("/export/owners/start")
+    public String startOwnerExport(
+            @RequestParam(defaultValue = "email") String tab,
+            @RequestParam(defaultValue = "pending") String filter,
+            RedirectAttributes ra) {
+        boolean started = ownerExportService.start();
+        if (!started) {
+            ra.addFlashAttribute("error", "Un export copropriétaires est déjà en cours.");
+        }
+        return "redirect:/?tab=" + tab + "&filter=" + filter;
+    }
+
+    @PostMapping("/export/owners/cancel")
+    public String cancelOwnerExport(
+            @RequestParam(defaultValue = "email") String tab,
+            @RequestParam(defaultValue = "pending") String filter,
+            RedirectAttributes ra) {
+        ownerExportService.cancel();
+        ra.addFlashAttribute("message", "Annulation demandée — l'export s'arrêtera après le copropriétaire en cours.");
+        return "redirect:/?tab=" + tab + "&filter=" + filter;
+    }
+
+    @GetMapping(value = "/export/owners/status", produces = "application/json")
+    @ResponseBody
+    public OwnerExportService.Status ownerExportStatus() {
+        return ownerExportService.getStatus();
     }
 
     @PostMapping("/admin/purge/emails")

@@ -65,6 +65,11 @@ public class MateraApiService {
         this.authService = authService;
     }
 
+    /** Returns the configured Matera API base URL (e.g. https://api-core.matera.eu). */
+    public String getApiBaseUrl() {
+        return apiUrl;
+    }
+
     public Document getDocument(long id) {
         return callApi("documents/" + id + "?includes%5B%5D=file&view=extended", Document.class);
     }

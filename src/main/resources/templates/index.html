@@ -115,6 +115,20 @@
             <input type="hidden" name="filter" th:value="${filter}" />
             <button type="submit" class="btn btn-sm btn-outline-danger"><i class="bi bi-trash me-1"></i>Purge private topics</button>
         </form>
+        <!-- Owners export -->
+        <form method="post" action="/export/owners/start" style="display:inline"
+              th:if="${!ownerExportStatus.running()}"
+              onsubmit="return confirm('Export ALL owners to the Drive folder &quot;Mes copropriétaires&quot;? This may take several minutes. Continue?')">
+            <input type="hidden" name="tab" th:value="${tab}" />
+            <input type="hidden" name="filter" th:value="${filter}" />
+            <button type="submit" class="btn btn-sm btn-primary"><i class="bi bi-people me-1"></i>Export all owners</button>
+        </form>
+        <form method="post" action="/export/owners/cancel" style="display:inline"
+              th:if="${ownerExportStatus.running()}">
+            <input type="hidden" name="tab" th:value="${tab}" />
+            <input type="hidden" name="filter" th:value="${filter}" />
+            <button type="submit" class="btn btn-sm btn-outline-danger"><i class="bi bi-stop-circle me-1"></i>Cancel owner export</button>
+        </form>
         <!-- Global admin actions -->
         <form method="post" action="/admin/purge/database" style="display:inline"
               onsubmit="return confirm('Delete ALL records from the local database (emails + documents)?')">
@@ -258,6 +272,44 @@
                       th:text="${bulkTopicStatus.lastError()}"></span>
             </span>
             <form th:if="${bulkTopicStatus.running()}" method="post" action="/export/all/topics/cancel" style="display:inline">
+                <input type="hidden" name="tab" th:value="${tab}" />
+                <input type="hidden" name="filter" th:value="${filter}" />
+                <button type="submit" class="btn btn-sm btn-outline-danger">
+                    <i class="bi bi-stop-circle me-1"></i>Cancel
+                </button>
+            </form>
+        </div>
+    </div>
+
+    <!-- Owner export status banner -->
+    <div id="owner-export-status-banner"
+         th:data-running="${ownerExportStatus.running()}"
+         th:data-phase="${ownerExportStatus.phase()}"
+         th:unless="${ownerExportStatus.phase() == 'idle'}"
+         class="alert alert-dismissible py-2 mb-3"
+         th:classappend="${ownerExportStatus.running()} ? ' alert-info' : (${ownerExportStatus.phase() == 'done'} ? ' alert-success' : (${ownerExportStatus.phase() == 'failed'} ? ' alert-danger' : ' alert-warning'))">
+        <div class="d-flex align-items-center gap-3 flex-wrap">
+            <span th:if="${ownerExportStatus.running()}" class="spinner-border spinner-border-sm" role="status"></span>
+            <span id="owner-export-status-text">
+                <strong th:switch="${ownerExportStatus.phase()}">
+                    <span th:case="'running'"><i class="bi bi-people me-1"></i>Owner export in progress…</span>
+                    <span th:case="'done'">Owner export complete.</span>
+                    <span th:case="'cancelled'">Owner export cancelled.</span>
+                    <span th:case="'failed'">Owner export failed.</span>
+                </strong>
+                &nbsp;<span id="owner-export-step" class="small text-muted"
+                             th:text="${ownerExportStatus.currentStep()}"></span>
+                &nbsp;Owners:&nbsp;<span id="owner-export-processed"
+                             th:text="${ownerExportStatus.ownersProcessed()}"></span>
+                / <span id="owner-export-total" th:text="${ownerExportStatus.totalOwners()}"></span>
+                <span th:if="${ownerExportStatus.errorsCount() > 0}">
+                    &nbsp;|&nbsp;<span class="text-danger">Errors:&nbsp;<span id="owner-export-errors"
+                             th:text="${ownerExportStatus.errorsCount()}"></span></span>
+                </span>
+                <span th:if="${ownerExportStatus.lastError()}" class="text-danger small ms-2"
+                      id="owner-export-last-error" th:text="${ownerExportStatus.lastError()}"></span>
+            </span>
+            <form th:if="${ownerExportStatus.running()}" method="post" action="/export/owners/cancel" style="display:inline">
                 <input type="hidden" name="tab" th:value="${tab}" />
                 <input type="hidden" name="filter" th:value="${filter}" />
                 <button type="submit" class="btn btn-sm btn-outline-danger">
@@ -844,6 +896,86 @@
         pollInterval = setInterval(async () => {
             try {
                 const resp = await fetch('/export/all/private-topics/status');
+                const s = await resp.json();
+                updateBanner(s);
+                if (!s.running) { clearInterval(pollInterval); pollInterval = null; }
+            } catch (_) { /* ignore */ }
+        }, 1000);
+    }
+
+    if (banner && banner.dataset.running === 'true') {
+        startPolling();
+    }
+})();
+
+// ── Owner export polling ──────────────────────────────────────────────────────
+(function () {
+    const banner = document.getElementById('owner-export-status-banner');
+    let pollInterval = null;
+
+    function phaseClass(phase) {
+        if (phase === 'running') return 'alert-info';
+        if (phase === 'done')    return 'alert-success';
+        if (phase === 'failed')  return 'alert-danger';
+        return 'alert-warning';
+    }
+
+    function updateBanner(s) {
+        if (s.phase === 'idle') {
+            if (banner) banner.style.display = 'none';
+            return;
+        }
+        if (!banner) { location.reload(); return; }
+
+        banner.style.display = '';
+        banner.classList.remove('alert-info', 'alert-success', 'alert-danger', 'alert-warning');
+        banner.classList.add(phaseClass(s.phase));
+
+        const spinner = banner.querySelector('.spinner-border');
+        if (s.running) {
+            if (!spinner) {
+                const sp = document.createElement('span');
+                sp.className = 'spinner-border spinner-border-sm';
+                sp.setAttribute('role', 'status');
+                banner.querySelector('.d-flex').prepend(sp);
+            }
+        } else {
+            if (spinner) spinner.remove();
+        }
+
+        const step      = document.getElementById('owner-export-step');
+        const processed = document.getElementById('owner-export-processed');
+        const total     = document.getElementById('owner-export-total');
+        const errors    = document.getElementById('owner-export-errors');
+        const lastErr   = document.getElementById('owner-export-last-error');
+        if (step)      step.textContent      = s.currentStep || '';
+        if (processed) processed.textContent = s.ownersProcessed;
+        if (total)     total.textContent     = s.totalOwners;
+        if (errors)    errors.textContent    = s.errorsCount;
+        if (lastErr)   lastErr.textContent   = s.lastError || '';
+
+        let cancelForm = banner.querySelector('form[action="/export/owners/cancel"]');
+        if (s.running && !cancelForm) {
+            const params = new URLSearchParams(location.search);
+            cancelForm = document.createElement('form');
+            cancelForm.method = 'post';
+            cancelForm.action = '/export/owners/cancel';
+            cancelForm.style.display = 'inline';
+            cancelForm.innerHTML = '<input type="hidden" name="tab" value="' + (params.get('tab') || 'email') + '">'
+                + '<input type="hidden" name="filter" value="' + (params.get('filter') || 'pending') + '">'
+                + '<button type="submit" class="btn btn-sm btn-outline-danger">'
+                + '<i class="bi bi-stop-circle me-1"></i>Cancel</button>';
+            banner.querySelector('.d-flex').appendChild(cancelForm);
+        } else if (!s.running && cancelForm) {
+            cancelForm.remove();
+        }
+    }
+
+    function startPolling() {
+        if (pollInterval) return;
+        pollInterval = setInterval(async () => {
+            try {
+                const resp = await fetch('/export/owners/status');
                 const s = await resp.json();
                 updateBanner(s);
                 if (!s.running) { clearInterval(pollInterval); pollInterval = null; }
